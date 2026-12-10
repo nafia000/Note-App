@@ -1,6 +1,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import NoteList from "./Components/NoteList";
+import { useNotes } from "./Context/NotesContext";
 
 const COLORS = [
   { name: "Purple", value: "#432342" },
@@ -12,22 +13,31 @@ const COLORS = [
 ];
 
 function App() {
-  const [notes, setNotes] = useState(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem("my-notes"));
+  // Get notes and functions from Context API
+  const {
+    notes,
+    loading,
+    error: apiError,
+    createNote,
+    updateNote: updateNoteAPI,
+    deleteNote,
+    toggleArchive,
+  } = useNotes();
 
-      return Array.isArray(saved)
-        ? saved.map((n) => ({
-            ...n,
-            favorite: n.favorite ?? false,
-            trashed: n.trashed ?? false,
-          }))
-        : [];
-    } catch {
-      return [];
-    }
-  });
+  // Toast notification
+  const [toast, setToast] = useState("");
 
+  function notify(message) {
+    setToast(message);
+
+    window.clearTimeout(window.__notesToastTimer);
+
+    window.__notesToastTimer = window.setTimeout(() => {
+      setToast("");
+    }, 2500);
+  }
+
+  // Theme
   const [theme, setTheme] = useState(
     () => localStorage.getItem("notes-theme") || "dark"
   );
@@ -37,6 +47,7 @@ function App() {
   const [sortBy, setSortBy] = useState("date");
   const [view, setView] = useState("grid");
 
+  // Form states
   const [showForm, setShowForm] = useState(false);
   const [editId, setEditId] = useState(null);
 
@@ -49,11 +60,6 @@ function App() {
   const [selected, setSelected] = useState([]);
 
   const contentRef = useRef(null);
-
-  // Save notes to localStorage
-  useEffect(() => {
-    localStorage.setItem("my-notes", JSON.stringify(notes));
-  }, [notes]);
 
   // Save theme to localStorage
   useEffect(() => {
@@ -81,8 +87,8 @@ function App() {
     setError("");
   }
 
-  // Save or update note
-  function handleSave() {
+  // Save or update note using Axios and Context API
+  async function handleSave() {
     if (!content.trim()) {
       return setError("Please write something in your note.");
     }
@@ -95,9 +101,10 @@ function App() {
       return setError("Please check the character limits.");
     }
 
+    // Check duplicate notes
     const duplicate = notes.some(
       (n) =>
-        n.id !== editId &&
+        String(n.id) !== String(editId) &&
         !n.trashed &&
         n.title.trim().toLowerCase() === title.trim().toLowerCase() &&
         n.content.trim().toLowerCase() === content.trim().toLowerCase()
@@ -107,87 +114,157 @@ function App() {
       return setError("This note already exists.");
     }
 
-    const now = new Date().toISOString();
+    const noteData = {
+      title: title.trim(),
+      content: content.trim(),
+      tag: tag.trim(),
+      tags: tag.trim() ? [tag.trim()] : [],
+      color,
+    };
 
-    if (editId !== null) {
-      setNotes((old) =>
-        old.map((n) =>
-          n.id === editId
-            ? {
-                ...n,
-                title: title.trim(),
-                content: content.trim(),
-                tag: tag.trim(),
-                color,
-                updatedAt: now,
-              }
-            : n
-        )
-      );
-    } else {
-      setNotes((old) => [
-        {
-          id: Date.now(),
-          title: title.trim(),
-          content: content.trim(),
-          tag: tag.trim(),
-          color,
+    try {
+      if (editId !== null) {
+        // PUT - Update note
+        await updateNoteAPI(editId, noteData);
+
+        notify("Note updated successfully");
+      } else {
+        // POST - Create note
+        await createNote({
+          ...noteData,
           pinned: false,
           favorite: false,
           archived: false,
           trashed: false,
-          createdAt: now,
-          updatedAt: now,
-        },
-        ...old,
-      ]);
-    }
+          stock: 0,
+        });
 
-    closeForm();
+        notify("Note created successfully");
+      }
+
+      closeForm();
+
+    } catch (err) {
+      setError(
+        "Unable to save note. Please check that JSON Server is running."
+      );
+    }
   }
 
   // Edit note
   function handleEdit(note) {
     setTitle(note.title || "");
     setContent(note.content || "");
-    setTag(note.tag || "");
+    setTag(note.tag || note.tags?.[0] || "");
     setColor(note.color || COLORS[0].value);
     setEditId(note.id);
     setError("");
     setShowForm(true);
   }
 
-  // Update note
-  function updateNote(id, changes) {
-    setNotes((old) =>
-      old.map((n) => (n.id === id ? { ...n, ...changes } : n))
-    );
+  // Update note through Context API
+  async function updateNote(id, changes, showMessage = true) {
+    try {
+      await updateNoteAPI(id, changes);
+
+      if (showMessage) {
+        notify("Note updated successfully");
+      }
+
+    } catch (err) {
+      notify("Unable to update note");
+      throw err;
+    }
   }
 
-  // Move note to trash
-  function moveToTrash(id) {
+  // Move note to Trash
+  async function moveToTrash(id) {
     if (window.confirm("Move this note to Trash?")) {
-      updateNote(id, { trashed: true, pinned: false });
-      setSelected((old) => old.filter((x) => x !== id));
+      try {
+        await updateNote(id, {
+          trashed: true,
+          pinned: false,
+        });
+
+        setSelected((old) =>
+          old.filter((x) => String(x) !== String(id))
+        );
+
+        notify("Note moved to Trash");
+
+      } catch (err) {
+        // Error notification is shown by updateNote
+      }
     }
   }
 
   // Restore note
-  function restoreNote(id) {
-    updateNote(id, { trashed: false });
-  }
+  async function restoreNote(id) {
+    try {
+      await updateNote(id, {
+        trashed: false,
+      });
 
-  // Permanently delete note
-  function permanentlyDelete(id) {
-    if (window.confirm("Delete this note permanently?")) {
-      setNotes((old) => old.filter((n) => n.id !== id));
+      notify("Note restored");
+
+    } catch (err) {
+      // Error notification is shown by updateNote
     }
   }
 
-  // Empty trash
-  function emptyTrash() {
-    if (window.confirm("Permanently delete all notes in Trash?")) {
-      setNotes((old) => old.filter((n) => !n.trashed));
+  // Permanently delete note
+  async function permanentlyDelete(id) {
+    if (window.confirm("Delete this note permanently?")) {
+      try {
+        await deleteNote(id);
+
+        notify("Note deleted permanently");
+
+      } catch (err) {
+        notify("Unable to delete note");
+      }
+    }
+  }
+
+  // Empty Trash
+  async function emptyTrash() {
+    if (
+      window.confirm("Permanently delete all notes in Trash?")
+    ) {
+      try {
+        const trashNotes = notes.filter((n) => n.trashed);
+
+        await Promise.all(
+          trashNotes.map((note) => deleteNote(note.id))
+        );
+
+        setSelected([]);
+
+        notify("Trash emptied");
+
+      } catch (err) {
+        notify("Unable to empty Trash");
+      }
+    }
+  }
+
+  // Archive / Unarchive note using PATCH
+  async function handleArchive(id) {
+    try {
+      const note = notes.find(
+        (n) => String(n.id) === String(id)
+      );
+
+      await toggleArchive(id);
+
+      notify(
+        note?.archived
+          ? "Note unarchived"
+          : "Note archived"
+      );
+
+    } catch (err) {
+      notify("Unable to change archive status");
     }
   }
 
@@ -200,8 +277,8 @@ function App() {
     );
   }
 
-  // Bulk delete
-  function bulkDelete() {
+  // Bulk move notes to Trash
+  async function bulkDelete() {
     if (!selected.length) return;
 
     if (
@@ -209,15 +286,27 @@ function App() {
         `Move ${selected.length} selected note(s) to Trash?`
       )
     ) {
-      setNotes((old) =>
-        old.map((n) =>
-          selected.includes(n.id)
-            ? { ...n, trashed: true, pinned: false }
-            : n
-        )
-      );
+      try {
+        await Promise.all(
+          selected.map((id) =>
+            updateNote(
+              id,
+              {
+                trashed: true,
+                pinned: false,
+              },
+              false
+            )
+          )
+        );
 
-      setSelected([]);
+        setSelected([]);
+
+        notify("Selected notes moved to Trash");
+
+      } catch (err) {
+        notify("Unable to move selected notes");
+      }
     }
   }
 
@@ -233,10 +322,18 @@ function App() {
     const chosen = content.substring(start, end);
 
     const before =
-      type === "bold" ? "**" : type === "italic" ? "*" : "- ";
+      type === "bold"
+        ? "**"
+        : type === "italic"
+          ? "*"
+          : "- ";
 
     const after =
-      type === "bold" ? "**" : type === "italic" ? "*" : "";
+      type === "bold"
+        ? "**"
+        : type === "italic"
+          ? "*"
+          : "";
 
     const updated =
       content.substring(0, start) +
@@ -277,13 +374,15 @@ function App() {
 
     window.addEventListener("keydown", onKeyDown);
 
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () =>
+      window.removeEventListener("keydown", onKeyDown);
   });
 
   // Filter and sort notes
   const visibleNotes = useMemo(() => {
     let result = notes.filter((n) => {
       if (page === "trash") return n.trashed;
+
       if (n.trashed) return false;
 
       if (page === "favorites") {
@@ -295,12 +394,14 @@ function App() {
       return !n.archived;
     });
 
+    // Search notes
     result = result.filter((n) =>
-      `${n.title} ${n.content} ${n.tag || ""}`
+      `${n.title} ${n.content} ${n.tag || ""} ${(n.tags || []).join(" ")}`
         .toLowerCase()
         .includes(search.toLowerCase())
     );
 
+    // Sorting
     result.sort((a, b) => {
       if (page !== "trash" && a.pinned !== b.pinned) {
         return a.pinned ? -1 : 1;
@@ -323,6 +424,7 @@ function App() {
     return result;
   }, [notes, page, search, sortBy]);
 
+  // Page title
   const pageTitle = {
     all: "All Notes",
     favorites: "Favorites",
@@ -353,6 +455,7 @@ function App() {
           <span className="text-3xl leading-none text-violet-400">
             ☆
           </span>
+
           <span>Notes App</span>
         </div>
 
@@ -382,6 +485,7 @@ function App() {
               <span className="w-5 text-center text-xl">
                 {item.icon}
               </span>
+
               {item.label}
             </button>
           ))}
@@ -399,6 +503,7 @@ function App() {
 
       {/* MAIN PANEL */}
       <main className="mx-auto min-w-0 w-full max-w-375 flex-1 lg:pt-2">
+
         {/* HEADER */}
         <header className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
@@ -416,6 +521,7 @@ function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+
             {/* Theme toggle */}
             <button
               type="button"
@@ -444,6 +550,7 @@ function App() {
 
         {/* SEARCH AND TOOLBAR */}
         <section className="mb-7 flex flex-col gap-3 sm:flex-row sm:items-center">
+
           {/* Search */}
           <div
             className={`flex h-12 min-w-0 flex-1 items-center gap-3 rounded-xl border px-4 ${
@@ -718,9 +825,14 @@ function App() {
                 <button
                   type="button"
                   onClick={handleSave}
+                  disabled={loading}
                   className="rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-indigo-500"
                 >
-                  {editId !== null ? "Update Note" : "Save Note"}
+                  {loading
+                    ? "Saving..."
+                    : editId !== null
+                      ? "Update Note"
+                      : "Save Note"}
                 </button>
 
                 <button
@@ -747,6 +859,31 @@ function App() {
           </div>
         )}
 
+        {/* Loading indicator */}
+        {loading && (
+          <div className="mb-4 flex items-center gap-2 text-sm text-violet-400">
+            <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-violet-400 border-t-transparent" />
+            Loading notes...
+          </div>
+        )}
+
+        {/* API error */}
+        {apiError && (
+          <p className="mb-4 rounded-lg bg-rose-500/10 px-3 py-2 text-sm text-rose-400">
+            {apiError}
+          </p>
+        )}
+
+        {/* Toast notification */}
+        {toast && (
+          <div
+            role="status"
+            className="fixed bottom-5 right-5 z-100. rounded-xl bg-slate-900 px-5 py-3 text-sm font-semibold text-white shadow-2xl"
+          >
+            {toast}
+          </div>
+        )}
+
         {/* NOTES LIST */}
         <NoteList
           notes={visibleNotes}
@@ -754,25 +891,24 @@ function App() {
           view={view}
           selected={selected}
           onSelect={toggleSelected}
+
           onPin={(id) =>
             updateNote(id, {
               pinned: !notes.find((n) => n.id === id)?.pinned,
             })
           }
+
           onFavorite={(id) =>
             updateNote(id, {
               favorite: !notes.find((n) => n.id === id)?.favorite,
             })
           }
+
           onTrash={moveToTrash}
           onRestore={restoreNote}
           onDeleteForever={permanentlyDelete}
           onEdit={handleEdit}
-          onArchive={(id) =>
-            updateNote(id, {
-              archived: !notes.find((n) => n.id === id)?.archived,
-            })
-          }
+          onArchive={handleArchive}
           onCreate={openNewForm}
           onEmptyTrash={emptyTrash}
           hasTrashNotes={notes.some((n) => n.trashed)}
@@ -786,7 +922,7 @@ function App() {
         >
           Notes App
           <span className="px-2 text-violet-400">•</span>
-          Your notes are saved automatically in this browser.
+          Your notes are safely saved in the database.
         </footer>
       </main>
     </div>
